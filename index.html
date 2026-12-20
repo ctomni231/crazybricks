@@ -386,7 +386,9 @@
     100% { transform: scale(1); }
   }
   /* Sparkles sit above the game canvas but below every piece of HUD text. */
-  #sparkles { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
+  /* A canvas shows at its pixel size unless told otherwise: on a 2× screen (iPad, iPhone) it was
+     twice the window and every sparkle twice as far from the corner. Pin it to the window. */
+  #sparkles { position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
   #hud, #overlay, #help, #combo, .popup { z-index: 2; }
   /* Bonus-brick reward: bigger, rainbow text (same gradient as the title). */
   /* The gradient wraps back to its first color and tiles sideways, so sliding it right
@@ -534,6 +536,35 @@
   }
   #raftlab-legend .fire { color: #ffb347; }
 </style>
+<script>
+// ?log: shows the console's errors, warnings and the game's own notes on screen, for phones and
+// tablets that have no developer console. Tap the log to hide it.
+if (/[?&]log\b/.test(location.search)) {
+  const lines = [];
+  let box = null;
+  const show = (kind, args) => {
+    const text = Array.from(args).map(a => a instanceof Error ? `${a.message}\n${a.stack || ''}` : typeof a === 'object' ? (() => { try { return JSON.stringify(a); } catch { return String(a); } })() : String(a)).join(' ');
+    lines.push(`${kind} ${text}`);
+    if (lines.length > 60) lines.shift();
+    if (!box && document.body) {
+      box = document.createElement('pre');
+      box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:45%;overflow:auto;margin:0;padding:6px;z-index:9999;' +
+        'font:10px/1.3 monospace;color:#cfc;background:rgba(0,0,0,.82);white-space:pre-wrap;touch-action:pan-y;pointer-events:auto';
+      box.addEventListener('pointerdown', e => e.stopPropagation());
+      box.addEventListener('click', () => box.remove());
+      document.body.append(box);
+    }
+    if (box) { box.textContent = lines.join('\n'); box.scrollTop = box.scrollHeight; }
+  };
+  for (const [k, tag] of [['error', 'ERR'], ['warn', 'WARN'], ['info', 'INFO'], ['log', 'LOG']]) {
+    const orig = console[k].bind(console);
+    console[k] = (...args) => { orig(...args); show(tag, args); };
+  }
+  addEventListener('error', e => show('ERR', [e.message, `${e.filename || ''}:${e.lineno || ''}`]));
+  addEventListener('unhandledrejection', e => show('ERR', ['(promise)', e.reason]));
+  addEventListener('DOMContentLoaded', () => show('INFO', [navigator.userAgent, `${innerWidth}x${innerHeight} @${devicePixelRatio}x`]));
+}
+</script>
 <script type="importmap">
 {
   "imports": {
@@ -2321,6 +2352,8 @@ function applyGfx(level) {
   onGfxChange?.();
 }
 applyGfx(gfxChoice === 'auto' ? autoGfxLevel() : gfxChoice);
+{ const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+  console.info(`[Crazy Bricks] GPU: ${gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)}, ${renderer.capabilities.isWebGL2 ? 'WebGL 2' : 'WebGL 1'}, fragment precision ${renderer.capabilities.precision}`); }
 
 // AUTO's safety net: every few seconds of play, if the average frame was slow, step down a level.
 const perf = { time: 0, frames: 0 };
@@ -3159,10 +3192,17 @@ const sparkles = [];
 
 const sparkleCanvas = document.getElementById('sparkles');
 const sparkleCtx = sparkleCanvas.getContext('2d');
+// Sparkles are placed in CSS pixels of the window (like CWT's trophy twinkles), and the canvas is
+// sized from the box it really fills, re-checked every frame: Safari can report a new window size
+// late (rotation, the address bar, a home-screen launch) without a resize event.
+const sparkleSize = { w: 0, h: 0, dpr: 0 };
 function resizeSparkles() {
   const dpr = Math.min(window.devicePixelRatio, 2);
-  sparkleCanvas.width = Math.round(window.innerWidth * dpr);
-  sparkleCanvas.height = Math.round(window.innerHeight * dpr);
+  const w = sparkleCanvas.clientWidth || window.innerWidth, h = sparkleCanvas.clientHeight || window.innerHeight;
+  if (w === sparkleSize.w && h === sparkleSize.h && dpr === sparkleSize.dpr && sparkleCanvas.width === Math.round(w * dpr)) return;
+  Object.assign(sparkleSize, { w, h, dpr });
+  sparkleCanvas.width = Math.round(w * dpr);
+  sparkleCanvas.height = Math.round(h * dpr);
   sparkleCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 window.addEventListener('resize', resizeSparkles);
@@ -3284,7 +3324,8 @@ function updateShine(dt) {
 // Sparkles are white 4-point stars on the overlay canvas: startSize → peakSize → 0 over `life`.
 // Re-projected every frame so they stay stuck to the brick through camera shake; frozen while paused.
 function updateSparkles(dt) {
-  const W = window.innerWidth, H = window.innerHeight;
+  resizeSparkles(); // cheap when nothing changed
+  const W = sparkleSize.w, H = sparkleSize.h;
   sparkleCtx.clearRect(0, 0, W, H);
   if (game.onTitle) { sparkles.length = 0; return; } // the bricks' sparkles never show over the title
   const advance = game.state !== 'paused';
@@ -8753,7 +8794,8 @@ function updateWeapons(dt) {
 // M3 both.
 async function loadWeaponLooks() {
   try { const r = await fetch('raft-drafts/game.json', { cache: 'no-store' }); weapons.data = r.ok ? await r.json() : null; }
-  catch { weapons.data = null; }
+  catch (err) { weapons.data = null; console.warn('[Crazy Bricks] raft looks not loaded:', err); }
+  console.info(`[Crazy Bricks] raft looks: ${Object.keys(weapons.data?.looks || {}).length}`);
 }
 const weaponMotion = () => (balls.some(bl => bl.glue) ? 1 : 0) + (balls.some(bl => bl.magnet) ? 2 : 0);
 const weaponCode = () => `F${game.fire}-I${game.impact}-M${weaponMotion()}`;
